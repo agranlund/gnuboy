@@ -113,7 +113,7 @@ static void overlay_init()
 void vid_init()
 {
 	int flags;
-	flags = SDL_ANYFORMAT | SDL_HWPALETTE | SDL_HWSURFACE;
+	flags = SDL_ANYFORMAT | SDL_HWPALETTE | SDL_SWSURFACE;
 
 	if (fullscreen)
 		flags |= SDL_FULLSCREEN;
@@ -147,10 +147,10 @@ void vid_init()
 	fb.cc[2].l = screen->format->Bshift;
 
 	SDL_UnlockSurface(screen);
+    SDL_Flip(screen);
 
 	fb.enabled = 1;
 	fb.dirty = 0;
-
 }
 
 
@@ -197,13 +197,16 @@ void ev_poll(int wait)
 	}
 }
 
+static char sdl_pal_changed = 1;
 static SDL_Color sdl_pal[256];
 
 void vid_setpal(int i, int r, int g, int b)
 {
-    sdl_pal[i & 0xff].r = r;
-    sdl_pal[i & 0xff].g = g;
-    sdl_pal[i & 0xff].b = b;
+    SDL_Color* c = &sdl_pal[i & 0xff];
+    c->r = r;
+    c->g = g;
+    c->b = b;
+    sdl_pal_changed = 1;
 }
 
 void vid_preinit()
@@ -248,7 +251,9 @@ void vid_end()
 			SDL_DisplayYUVOverlay(overlay, &overlay_rect);
 		return;
 	}
+   
 	SDL_UnlockSurface(screen);
+
 	if (fb.enabled) {
 #if 1
         Sint32 offs_x = (vmode[0] - 160) / 2;
@@ -258,7 +263,11 @@ void vid_end()
         SDL_Flip(screen);
 #endif
     }
-    SDL_SetColors(screen, sdl_pal, 0, 256);
+
+    if (sdl_pal_changed) {
+        sdl_pal_changed = 0;
+        SDL_SetColors(screen, sdl_pal, 0, 256);
+    }
 }
 
 
