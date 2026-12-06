@@ -16,14 +16,14 @@ INSTALL = /bin/install -c
 #CPUFLAGS = -m68060
 CPUFLAGS = -m68020-60
 
-AUDIOFLAGS = -DSOUND_ENABLE_SOUNDBLASTER=1 -DSOUND_ENABLE_SDL=1
+AUDIOFLAGS = -DSOUND_ENABLE_SDL=1 -DSOUND_ENABLE_YM=1
 CFLAGS = $(CPUFLAGS) -DATARI $(AUDIOFLAGS) -O3 -fomit-frame-pointer
 LDFLAGS = -m68000 -L$(cross_prefix)/lib
 ASFLAGS = 
 
 SYS_DEFS = -DALLOW_UNALIGNED_IO
 ASM_OBJS = 
-SND_OBJS = sys/atari/atari-sound.o sys/atari/atari-sound-sb.o sys/atari/atari-sound-sdl.o sys/atari/atari-sound-null.o 
+SND_OBJS = sys/atari/atari-sound.o sys/atari/atari-sound-ym.o sys/atari/atari-sound-sdl.o sys/atari/atari-sound-null.o
 JOY_OBJS = sys/sdl/sdl-joystick.o
 
 TARGETS = gnuboy.prg
