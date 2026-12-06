@@ -300,7 +300,7 @@ int main(int argc, char *argv[])
 
 	s = strdup(argv[0]);
 	sys_sanitize(s);
-	sys_initpath(s);
+	sys_initpath();
 
 	for (i = 0; defaultconfig[i]; i++)
 		rc_command(defaultconfig[i]);
