@@ -2,6 +2,8 @@
 #include <string.h>
 #include <SDL/SDL.h>
 #include <mint/osbind.h>
+#include <mint/cookie.h>
+#include <mint/falcon.h>
 #include "defs.h"
 #include "pcm.h"
 #include "sound.h"
@@ -140,6 +142,11 @@ static void ym_build(uint8_t *ym)
 
 int pcm_init_ym()
 {
+    long snd;
+
+    if (Getcookie(C__SND, &snd) != C_FOUND || !(snd & SND_PSG))
+        return 0;
+
     pcm.hz = 0;
     pcm.buf = 0;
     pcm.len = 0;
