@@ -157,11 +157,84 @@ void sound_reset()
 }
 
 
+static void env_step(struct sndchan *c, int t)
+{
+	if (!c->enlen) return;
+	for (c->encnt += t; c->encnt >= c->enlen; c->encnt -= c->enlen)
+	{
+		c->envol += c->endir;
+		if (c->envol < 0 || c->envol > 15)
+		{
+			c->envol = c->envol < 0 ? 0 : 15;
+			c->encnt = 0;
+			break;
+		}
+	}
+}
+
+/* Advance length, envelope and sweep without generating samples */
+static void sound_step()
+{
+	int t, f, n;
+
+	t = cpu.snd;
+	cpu.snd = 0;
+	if (t <= 0) return;
+
+	if (S1.on)
+	{
+		if ((R_NR14 & 64) && ((S1.cnt += t) >= S1.len))
+			S1.on = 0;
+		env_step(&S1, t);
+		if (S1.swlen)
+		{
+			for (S1.swcnt += t; S1.on && S1.swcnt >= S1.swlen; S1.swcnt -= S1.swlen)
+			{
+				f = S1.swfreq;
+				n = (R_NR10 & 7);
+				if (R_NR10 & 8) f -= (f >> n);
+				else f += (f >> n);
+				if (f > 2047)
+					S1.on = 0;
+				else
+				{
+					S1.swfreq = f;
+					R_NR13 = f;
+					R_NR14 = (R_NR14 & 0xF8) | (f>>8);
+				}
+			}
+		}
+	}
+	if (S2.on)
+	{
+		if ((R_NR24 & 64) && ((S2.cnt += t) >= S2.len))
+			S2.on = 0;
+		env_step(&S2, t);
+	}
+	if (S3.on)
+	{
+		if ((R_NR34 & 64) && ((S3.cnt += t) >= S3.len))
+			S3.on = 0;
+	}
+	if (S4.on)
+	{
+		if ((R_NR44 & 64) && ((S4.cnt += t) >= S4.len))
+			S4.on = 0;
+		env_step(&S4, t);
+	}
+	R_NR52 = (R_NR52&0xf0) | S1.on | (S2.on<<1) | (S3.on<<2) | (S4.on<<3);
+}
+
 void sound_mix()
 {
 	int s, l, r, f, n;
 
-	if (!RATE || cpu.snd < RATE) return;
+	if (!RATE)
+	{
+		sound_step();
+		return;
+	}
+	if (cpu.snd < RATE) return;
 
 	for (; cpu.snd >= RATE; cpu.snd -= RATE)
 	{
@@ -273,10 +346,10 @@ void sound_mix()
 				pcm_submit();
 			if (pcm.stereo)
 			{
-				pcm.buf[pcm.pos++] = l+128;
-				pcm.buf[pcm.pos++] = r+128;
+				pcm.buf[pcm.pos++] = l;
+				pcm.buf[pcm.pos++] = r;
 			}
-			else pcm.buf[pcm.pos++] = ((l+r)>>1)+128;
+			else pcm.buf[pcm.pos++] = ((l+r)>>1);
 		}
 	}
 	R_NR52 = (R_NR52&0xf0) | S1.on | (S2.on<<1) | (S3.on<<2) | (S4.on<<3);

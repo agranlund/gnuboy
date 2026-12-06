@@ -76,6 +76,7 @@ void *sys_timer();
 
 #if defined(ATARI)
 extern void pcm_sync();
+extern void pcm_frame();
 
 void emu_run()
 {
@@ -109,6 +110,7 @@ void emu_run()
 		}
 
 		rtc_tick();
+		pcm_frame();
 
 		if ((disp&1)) {
 			pcm_sync();
