@@ -22,7 +22,7 @@ LDFLAGS = -m68000 -L$(cross_prefix)/lib
 ASFLAGS = 
 
 SYS_DEFS = -DALLOW_UNALIGNED_IO
-ASM_OBJS = 
+ASM_OBJS = sys/atari/shadowblit.o
 SND_OBJS = sys/atari/atari-sound.o sys/atari/atari-sound-ym.o sys/atari/atari-sound-sdl.o sys/atari/atari-sound-null.o
 JOY_OBJS = sys/sdl/sdl-joystick.o
 
@@ -41,6 +41,9 @@ include Rules
 gnuboy.prg: $(OBJS) $(SYS_OBJS) $(SDL_OBJS)
 	$(LD) $(LDFLAGS) $(OBJS) $(SYS_OBJS) $(SDL_OBJS) -o $@ $(SDL_LIBS)
 	$(STRIP) $@
+
+sys/atari/shadowblit.o: sys/atari/shadowblit.S
+	$(MYAS) $(CPUFLAGS) -c $< -o $@
 
 .PHONY: clean
 clean:

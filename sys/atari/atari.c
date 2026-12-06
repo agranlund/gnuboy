@@ -7,11 +7,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <SDL/SDL.h>
+#include <mint/cookie.h>
 
 #include "../../defs.h"
 #include "../../rc.h"
 #include "fb.h"
 #include "input.h"
+#include "shadowblit.h"
 
 
 #define DOTDIR ".gnuboy"
@@ -28,9 +30,10 @@ static SDL_Surface *screen;
 static SDL_Overlay *overlay;
 static SDL_Rect overlay_rect;
 
-static byte *frame;
-static byte *shadow;
+static byte *scr_shadow = 0;
+static byte *scr_compare = 0;
 static int shadow_stale;
+static int nova;
 
 static int vmode[3] = { 320, 200, 8 };
 
@@ -116,8 +119,13 @@ static void overlay_init()
 
 void vid_init()
 {
+    long cookie;
 	int flags;
-	flags = SDL_ANYFORMAT | SDL_HWPALETTE | SDL_HWSURFACE;
+
+    if (Getcookie(C_NOVA, &cookie) == C_FOUND) {
+        nova = 1;
+    }
+    flags = SDL_ANYFORMAT | SDL_HWPALETTE | SDL_HWSURFACE;
 
 	if (fullscreen)
 		flags |= SDL_FULLSCREEN;
@@ -131,8 +139,8 @@ void vid_init()
 	SDL_ShowCursor(0);
 
 	overlay_init();
-
-	if (fb.yuv) return;
+	if (fb.yuv)
+        return;
 
 	SDL_LockSurface(screen);
     memset(screen->pixels, 0, screen->pitch * screen->h);
@@ -142,18 +150,24 @@ void vid_init()
 	fb.pelsize = screen->format->BytesPerPixel;
 	fb.pitch = 160 * fb.pelsize;
 	fb.indexed = fb.pelsize == 1;
-	frame = calloc(1, fb.pitch * fb.h);
-	shadow = calloc(1, fb.pitch * fb.h);
-	if (!frame || !shadow)
-		die("out of memory\n");
-	fb.ptr = frame;
-	shadow_stale = 1;
+    
 	fb.cc[0].r = screen->format->Rloss;
 	fb.cc[0].l = screen->format->Rshift;
 	fb.cc[1].r = screen->format->Gloss;
 	fb.cc[1].l = screen->format->Gshift;
 	fb.cc[2].r = screen->format->Bloss;
 	fb.cc[2].l = screen->format->Bshift;
+
+    // videl wouldn't need this, since sdl gives a ram shadow automatically...
+    // nova and ctpci benefits from it though
+    scr_shadow = calloc(fb.pitch * fb.h, 3);
+
+    // nova: use compare buffer to reduce bus traffic
+    if (nova) {
+        scr_compare = calloc(fb.pitch * fb.h, 3);
+    }
+
+    fb.ptr = scr_shadow ? scr_shadow : screen->pixels;
 
 	SDL_UnlockSurface(screen);
     SDL_Flip(screen);
@@ -230,9 +244,14 @@ void vid_close()
 		SDL_FreeYUVOverlay(overlay);
 	}
 	SDL_Quit();
-	free(frame);
-	free(shadow);
-	frame = shadow = 0;
+    if (scr_shadow) {
+	    free(scr_shadow);
+        scr_shadow = 0;
+    }
+    if (scr_compare) {
+        free(scr_compare);
+        scr_compare = 0;
+    }
 	fb.enabled = 0;
 }
 
@@ -249,100 +268,9 @@ void vid_begin()
 		fb.ptr = overlay->pixels[0];
 		return;
 	}
-}
 
-typedef un32 un32a __attribute__((__may_alias__));
-
-static inline int blit_line(Uint32 *d, Uint32 *o, const Uint32 *s, short n)
-{
-	Uint32 v, x;
-	int changed;
-
-    /* dumb vram update without comparisons */
-	if (shadow_stale) {
-		__asm__ volatile (
-			"	subq.w	#1,%[n]\n"
-			"	bmi.s	9f\n"
-			"1:	move.l	(%[s])+,%[v]\n"         /* read source long */
-			"	move.l	%[v],(%[d])+\n"         /* write to vram    */
-			"	move.l	%[v],(%[o])+\n"         /* write to shadow  */
-			"	dbra	%[n],1b\n"
-			"9:\n"
-			: [v] "=&d" (v), [s] "+a" (s), [o] "+a" (o), [d] "+a" (d), [n] "+d" (n)
-			:
-			: "cc", "memory");
-		return 1;
-	}
-
-	/* compare against shadow buffer to avoid as much vram access as possible */
-	__asm__ volatile (
-		"	moveq	#0,%[chg]\n"
-		"	sub.l	%[s],%[d]\n"
-		"	subq.w	#1,%[n]\n"
-		"	bmi.s	9f\n"
-		"1:	move.l	(%[s])+,%[v]\n"             /* compare src with shadow (long) */
-		"	cmp.l	(%[o])+,%[v]\n"
-		"	bne.s	3f\n"
-		"	dbra	%[n],1b\n"
-		"	bra.s	9f\n"                       /* done */
-		"3:	move.l	-4(%[o]),%[x]\n"
-		"	move.l	%[v],-4(%[o])\n"
-		"	moveq	#1,%[chg]\n"
-		"	eor.l	%[v],%[x]\n"
-		"	tst.w	%[x]\n"                     /* short1 same? */
-		"	beq.s	5f\n"
-		"	swap	%[x]\n"
-		"	tst.w	%[x]\n"                     /* short0 same? */
-		"	beq.s	4f\n"
-		"	move.l	%[v],-4(%[s],%[d].l)\n"     /* write long */
-		"	dbra	%[n],1b\n"
-		"	bra.s	9f\n"
-		"4:	move.w	%[v],-2(%[s],%[d].l)\n"     /* write short1 */
-		"	dbra	%[n],1b\n"
-		"	bra.s	9f\n"
-		"5:	swap	%[v]\n"
-		"	move.w	%[v],-4(%[s],%[d].l)\n"     /* writes short0 */
-		"	dbra	%[n],1b\n"
-		"9:\n"
-		: [chg] "=&d" (changed), [v] "=&d" (v), [x] "=&d" (x),
-		  [s] "+a" (s), [o] "+a" (o), [d] "+a" (d), [n] "+d" (n)
-		:
-		: "cc", "memory");
-	return changed;
-}
-
-static void blit_changed()
-{
-	SDL_Rect rects[144];
-	int n = 0, y;
-	int longs = fb.pitch >> 2;
-	int x0 = ((screen->w - 160) / 2) & ~3;
-	int y0 = (screen->h - 144) / 2;
-	byte *vram;
-	Uint32 *src, *old;
-
-	SDL_LockSurface(screen);
-	vram = (byte *)screen->pixels + y0 * screen->pitch + x0 * fb.pelsize;
-	src = (Uint32 *)frame;
-	old = (Uint32 *)shadow;
-	for (y = 0; y < 144; y++, vram += screen->pitch, src += longs, old += longs)
-	{
-		if (!blit_line((Uint32 *)vram, old, src, longs))
-			continue;
-		if (n && ((rects[n-1].y + rects[n-1].h) == (y0 + y))) {
-			rects[n-1].h++;
-		} else {
-			rects[n].x = x0;
-			rects[n].y = y0 + y;
-			rects[n].w = 160;
-			rects[n].h = 1;
-			n++;
-		}
-	}
-	SDL_UnlockSurface(screen);
-	shadow_stale = 0;
-	if (n)
-		SDL_UpdateRects(screen, n, rects);
+    SDL_LockSurface(screen);
+    fb.ptr = scr_shadow ? scr_shadow : screen->pixels;
 }
 
 void vid_end()
@@ -355,8 +283,25 @@ void vid_end()
 		return;
 	}
 
-	if (fb.enabled)
-		blit_changed();
+    Sint32 offs_x = ((screen->w - 160) >> 1);
+    Sint32 offs_y = ((screen->h - 144) >> 1);
+
+	if (fb.enabled) {
+        if (scr_shadow)
+        {
+            byte *vram = (byte *)screen->pixels + (offs_y * screen->pitch) + (offs_x * fb.pelsize);
+            shadowblit(vram, scr_shadow, scr_compare, fb.pitch, 144, fb.pitch, screen->pitch,
+                     shadow_stale ? SBLIT_COMPAREBUF_WRITE : SBLIT_COMPAREBUF_READ | SBLIT_COMPAREBUF_WRITE);
+
+            shadow_stale = 0;
+        }
+    }
+    SDL_UnlockSurface(screen);
+
+    if (fb.enabled) {
+        SDL_UpdateRect(screen, offs_x, offs_y, 160, 144);
+        //SDL_Flip();
+    }
 
     if (sdl_pal_changed) {
         sdl_pal_changed = 0;
