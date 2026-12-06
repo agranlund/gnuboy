@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <SDL/SDL.h>
 #include "rc.h"
@@ -8,52 +9,72 @@
 #include "cpu.h"
 #include "sound.h"
 
-#define BUFSZ   2048
-#define STAGING 256
-#define CHUNK   256
+#define RINGBUF_SIZE    2048
+#define STAGING_SIZE    64
 
-static byte buf[BUFSZ];
-static byte staging[STAGING];
-static volatile int fill;
+#define RINGBUF_MASK   ((RINGBUF_SIZE / 4) - 1)
+
+static uint32_t ring[RINGBUF_SIZE / 4];
+static uint32_t staging[STAGING_SIZE / 4];
+static volatile uint16_t rd;
+static volatile uint16_t wr;
 static int target;
 static int paused;
 
+static inline int ring_bytes(void)
+{
+	return (int)(uint16_t)(wr - rd) << 2;
+}
+
 static void audio_callback(void *blah, byte *stream, int len)
 {
-	int n = (fill < len) ? fill : len;
-	memcpy(stream, buf, n);
-	memset(stream + n, 0, len - n);
-	fill -= n;
-	if (fill)
-		memmove(buf, buf + n, fill);
+	uint32_t *dst = (uint32_t *)stream;
+	uint16_t r = rd;
+	uint16_t avail = wr - r;
+	uint16_t total = len >> 2;
+	uint16_t fill = (avail < total) ? avail : total;
+	uint16_t i;
+
+	for (i = 0; i < fill; i++) {
+		*dst++ = ring[r++ & RINGBUF_MASK];
+    }
+
+    for (; i < total; i++) {
+		*dst++ = 0;
+    }
+
+    rd = r;
 }
 
 int pcm_init_sdl()
 {
 	SDL_AudioSpec as = {0}, ob;
-	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
+	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
 		return 0;
+    }
 
-	as.freq = 8194;
+	as.freq = 8195;
 	as.channels = 1;
 	as.format = AUDIO_S8;
-	as.samples = CHUNK;
+	as.samples = 256;
 	as.callback = audio_callback;
 	as.userdata = 0;
-	if (SDL_OpenAudio(&as, &ob) == -1)
+	if (SDL_OpenAudio(&as, &ob) == -1) {
 		return 0;
+    }
 
 	pcm.hz = ob.freq;
 	pcm.stereo = ob.channels - 1;
-	pcm.len = STAGING;
-	pcm.buf = staging;
+	pcm.len = STAGING_SIZE;
+	pcm.buf = (byte *)staging;
 	pcm.pos = 0;
 	memset(staging, 0, sizeof staging);
 
-	fill = 0;
+	rd = wr = 0;
 	target = ob.samples << 1;
-	if (target > BUFSZ / 2)
-		target = BUFSZ / 2;
+	if (target > (RINGBUF_SIZE / 2)) {
+		target = (RINGBUF_SIZE / 2);
+    }
 
 	SDL_PauseAudio(0);
 	return 1;
@@ -61,22 +82,23 @@ int pcm_init_sdl()
 
 int pcm_submit_sdl()
 {
-	int n = pcm.pos;
-	if (n > STAGING) n = STAGING;
-	if (paused) {
-		pcm.pos = 0;
-		return 1;
-	}
-	SDL_LockAudio();
-	if (fill + n > BUFSZ) {
-		int drop = fill + n - BUFSZ;
-		memmove(buf, buf + drop, fill - drop);
-		fill -= drop;
-	}
-	memcpy(buf + fill, staging, n);
-	fill += n;
-	SDL_UnlockAudio();
+	uint16_t total = pcm.pos >> 2;
+
 	pcm.pos = 0;
+	if (paused) {
+		return 1;
+    }
+
+	uint16_t w = wr;
+	uint16_t avail = (RINGBUF_SIZE / 4) - (w - rd);
+    total = (total < avail) ? total : avail;
+
+    uint32_t* src = staging;
+    while (total--) {
+		ring[w++ & RINGBUF_MASK] = *src++;
+    }
+
+	wr = w;
 	return 1;
 }
 
@@ -84,19 +106,21 @@ void pcm_sync_sdl()
 {
 	int avail;
 
-	if (!paused) {
-		while (fill > target) {
-            SDL_Delay(0);
-        }
+	if (paused) {
+		pcm.pos = 0;
+		return;
 	}
 
+	while (ring_bytes() > target) {
+		SDL_Delay(0);
+    }
+
 	sound_mix();
-	avail = fill + pcm.pos;
-	if (!paused && avail < target) {
+	avail = ring_bytes();
+	if (avail < target) {
 		sound_advance(1 + (snd.rate * (target - avail)));
 		sound_mix();
 	}
-	pcm_submit_sdl();
 }
 
 void pcm_close_sdl()
