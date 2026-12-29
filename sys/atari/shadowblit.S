@@ -1,6 +1,8 @@
 // blit to vram from shadowbuffer
 // optionally compare against prev frame or comparebuf
 
+#if defined(__m68k__) && !defined(__mcoldfire__)
+
 #define CAT2(p, x)	p##x
 #define CAT(p, x)	CAT2(p, x)
 #define SYM(x)		CAT(__USER_LABEL_PREFIX__, x)
@@ -121,3 +123,5 @@ SYM(shadowblit):
 .done:
 	movem.l	(%sp)+,%d2-%d5/%d7/%a2-%a3
 	rts
+
+#endif
