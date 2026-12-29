@@ -3,3 +3,5 @@
 config.*
 roms/*
 .DS_Store
+dist/
+*.zip
